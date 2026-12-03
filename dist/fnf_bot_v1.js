@@ -91,10 +91,40 @@ var KEYNAMES = {
     40: ["ArrowDown", "ArrowDown"],
     38: ["ArrowUp", "ArrowUp"],
     39: ["ArrowRight", "ArrowRight"],
-    32: ["Space", " "]
+    32: ["Space", " "],
+    65: ["KeyA", "a"], 66: ["KeyB", "b"], 67: ["KeyC", "c"], 68: ["KeyD", "d"],
+    70: ["KeyF", "f"], 72: ["KeyH", "h"], 74: ["KeyJ", "j"], 75: ["KeyK", "k"],
+    76: ["KeyL", "l"], 78: ["KeyN", "n"], 83: ["KeyS", "s"], 86: ["KeyV", "v"], 87: ["KeyW", "w"],
+    186: ["Semicolon", ";"], 188: ["Comma", ","], 190: ["Period", "."], 222: ["Quote", "'"]
 };
 var keyActive = [], keyToken = [];
 var pendingPresses = [];
+var keyCount = 4;
+function keyCodesForCount(kc, ring) {
+    if (ring && kc <= 5) return [37, 40, 32, 38, 39];
+    if (kc <= 4) return [37, 40, 38, 39];
+    if (kc === 5) return [37, 40, 32, 38, 39];
+    if (kc === 6) return [83, 68, 70, 74, 75, 76];
+    if (kc === 7) return [83, 68, 70, 32, 74, 75, 76];
+    if (kc === 8) return [65, 83, 68, 70, 72, 74, 75, 76];
+    if (kc === 9) return [65, 83, 68, 70, 32, 72, 74, 75, 76];
+    if (kc === 10) return [65, 83, 68, 70, 86, 78, 74, 75, 76, 186];
+    if (kc === 11) return [65, 83, 68, 70, 86, 32, 78, 74, 75, 76, 186];
+    if (kc >= 12) return [65, 83, 68, 70, 86, 66, 78, 74, 75, 76, 186, 222];
+    return [37, 40, 38, 39];
+}
+function setKeyCount(kc, ring) {
+    var want = keyCodesForCount(kc, ring);
+    var same = KEYCODES.length === want.length;
+    if (same) { for (var i = 0; i < want.length; i++) if (KEYCODES[i] !== want[i]) { same = false; break; } }
+    if (!same) {
+        for (var r = 0; r < KEYCODES.length; r++) { try { fireKey(r, false); } catch (e1) {} }
+        KEYCODES = want; keyActive = []; keyToken = [];
+    }
+    while (keyActive.length < KEYCODES.length) keyActive.push(0);
+    while (keyToken.length < KEYCODES.length) keyToken.push(0);
+    keyCount = want.length;
+}
 function ringReset() { keyActive = []; keyToken = []; }
 function fireKey(dir, down) {
     var code = KEYCODES[dir];
@@ -106,6 +136,7 @@ function fireKey(dir, down) {
     });
     try { Object.defineProperty(ev, "keyCode", { get: function () { return code; } }); } catch (e1) {}
     try { Object.defineProperty(ev, "which", { get: function () { return code; } }); } catch (e2) {}
+    try { ev.__fnfBot = true; } catch (e3) {}
     var target = null;
     try {
         var canvases = D.querySelectorAll("canvas"), best = null, area = 0;
@@ -272,7 +303,7 @@ function installAudioHooks() {
         }
     } catch (e3) {}
 }
-var chart = { done: false, notes: [], level: "", types: {}, ring: false, bpm: 0, speed: 1, secStarts: [] };
+var chart = { done: false, notes: [], level: "", types: {}, ring: false, keyCount: 4, numTy: 0, indieEnc: false, diff: "", bpm: 0, speed: 1, secStarts: [] };
 var seenUrls = [];
 var chartCache = W.__fnfV1ChartCache = W.__fnfV1ChartCache || {};
 var gen = 0;
@@ -284,15 +315,19 @@ function levelNameOf(u) {
 }
 function chartSongOf(u) {
     var seg = String(u || "").split("?")[0].split("#")[0].split("/").pop().replace(/\.json$/i, "").toLowerCase();
-    var suf = ["-hard-originalbnotes", "-originalbnotes", "-bnotes", "-hardl", "-erect", "-normal", "-hard", "-easy", "-har", "-pico"];
-    for (var i = 0; i < suf.length; i++) {
-        if (seg.length > suf[i].length && seg.slice(-suf[i].length) === suf[i]) { seg = seg.slice(0, -suf[i].length); break; }
+    var suf = ["-metadata", "-hard-originalbnotes", "-originalbnotes", "-bnotes", "-hardl", "-legacy", "-erect", "-pico", "-chart", "-normal", "-hard", "-easy", "-har"];
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (var i = 0; i < suf.length; i++) {
+            if (seg.length > suf[i].length && seg.slice(-suf[i].length) === suf[i]) { seg = seg.slice(0, -suf[i].length); changed = true; break; }
+        }
     }
     return seg;
 }
 function setLevel(l) {
     if (chart.level === l) return;
-    chart = { done: false, notes: [], level: l || "", types: {}, ring: false, bpm: 0, speed: 1, secStarts: [] };
+    chart = { done: false, notes: [], level: l || "", types: {}, ring: false, keyCount: 4, numTy: 0, indieEnc: false, diff: "", bpm: 0, speed: 1, secStarts: [] };
     stats.hits = stats.misses = stats.dodged = stats.played = 0;
     releaseAllKeys(); ringReset(); gen++; pendingPresses = [];
 }
@@ -319,16 +354,19 @@ function shouldParse(v) {
     if (v.songs) return true;
     return false;
 }
-function addNote(time, data, length, type, player) {
+function addNote(time, data, length, type, player, forceDanger, laneOverride) {
     if (typeof time !== "number" || !isFinite(time) || typeof data !== "number" || time < 0) return false;
-    var lim = chart.ring ? 14 : 7;
-    if (data < 0 || data > lim) return false;
+    var kc = chart.keyCount || 4;
+    if (laneOverride == null && (data < 0 || data >= kc * 2)) {
+        if (!(chart.indieEnc && data >= 0 && data < 200)) return false;
+    }
     if (typeof length !== "number" || length < 0) length = 0;
     if (type) chart.types[type] = (chart.types[type] || 0) + 1;
+    var lane = (laneOverride != null) ? laneOverride : (data % kc);
     chart.notes.push({
-        time: time, data: data % (chart.ring ? 5 : 4), length: length,
+        time: time, data: lane, length: length,
         type: type || "", player: !!player,
-        danger: isDangerType(type) || (chart.numTy === 1 && type === "3"),
+        danger: !!forceDanger || isDangerType(type) || (chart.numTy === 1 && type === "3"),
         done: false
     });
     return true;
@@ -341,38 +379,73 @@ function parseChart(obj, lvl) {
     chart.bpm = (typeof sg0.bpm === "number") ? sg0.bpm : 0;
     chart.speed = (typeof sg0.speed === "number" && sg0.speed > 0) ? sg0.speed : 1;
     chart.ring = false; chart.numTy = 0;
+    var sgR = obj.song && typeof obj.song === "object" ? obj.song : obj;
+    var maniaR = null, maxDirR = -1;
+    try {
+        if (sgR) {
+            if (typeof sgR.mania === "number") maniaR = sgR.mania;
+            else if (typeof sgR.keyCount === "number") maniaR = sgR.keyCount;
+            else if (typeof sgR.keys === "number") maniaR = sgR.keys;
+        }
+    } catch (eM1) {}
     var scanR = function (arr) {
         if (!arr || !arr.length) return;
-        for (var i = 0; i < arr.length; i++) {
-            var it = arr[i];
+        for (var iR = 0; iR < arr.length; iR++) {
+            var it = arr[iR];
             if (!it) continue;
             if (Array.isArray(it)) {
-                if (typeof it[1] === "number" && it[1] > 7) chart.ring = true;
+                if (typeof it[1] === "number") { if (it[1] > maxDirR) maxDirR = it[1]; if (it[1] > 7) chart.ring = true; }
                 if (typeof it[3] === "number") chart.numTy = 1;
-            } else if (it.sectionNotes) scanR(it.sectionNotes);
+            } else {
+                if (typeof it.d === "number" && it.d > maxDirR) maxDirR = it.d;
+                if (typeof it.data === "number" && it.data > maxDirR) maxDirR = it.data;
+                if (it.sectionNotes) scanR(it.sectionNotes);
+                if (Array.isArray(it.notes)) scanR(it.notes);
+            }
         }
     };
-    if (Array.isArray(sg0.notes)) scanR(sg0.notes);
-    var playerLim = chart.ring ? 5 : 4;
-    function scanNotes(arr, playerF) {
+    if (Array.isArray(sgR.notes)) scanR(sgR.notes);
+    if (Array.isArray(sgR.sections)) scanR(sgR.sections);
+    if (Array.isArray(obj.notes)) scanR(obj.notes);
+    chart.indieEnc = false;
+    try { chart.indieEnc = (!maniaR && maxDirR > 7 && indieEnc()); } catch (eIE) {}
+    var kcR = 4;
+    try {
+        if (maniaR != null) {
+            if (maniaR === 0) kcR = 4; else if (maniaR === 1) kcR = 6; else if (maniaR === 2) kcR = 7; else if (maniaR === 3) kcR = 9; else if (maniaR === 4) kcR = 4; else if (maniaR >= 5 && maniaR <= 18) kcR = maniaR;
+        }
+    } catch (eK1) {}
+    try { if (!chart.indieEnc && maxDirR >= 0) { var kcFromMax = Math.floor(maxDirR / 2) + 1; if (kcFromMax > kcR) kcR = kcFromMax; } } catch (eK2) {}
+    if (chart.indieEnc) { kcR = 4; chart.ring = false; }
+    else if (chart.ring && kcR <= 5) { kcR = 5; }
+    else { chart.ring = false; }
+    if (kcR < 4) kcR = 4; if (kcR > 12) kcR = 12;
+    chart.keyCount = kcR; setKeyCount(kcR, chart.ring);
+    var playerLim = chart.keyCount;
+    if (chart.numTy === 1) { try { deadlyTypes["3"] = 1; savePoison(); } catch (eT) {} }
+    function scanNotes(arr, playerF, mh) {
         var got = 0;
         if (!arr || !arr.length) return 0;
         for (var i = 0; i < arr.length; i++) {
             var n = arr[i];
             if (!n) continue;
+            var rawT, rawD, rawL, rawTy;
             if (Array.isArray(n)) {
                 if (typeof n[0] !== "number" || typeof n[1] !== "number") continue;
-                if (addNote(n[0], n[1], (typeof n[2] === "number" && n[2] > 0) ? n[2] : 0,
-                    (typeof n[3] === "string" ? n[3] : (typeof n[3] === "number" ? String(n[3]) : "")), playerF(n[1]))) got++;
+                rawT = n[0]; rawD = n[1]; rawL = (typeof n[2] === "number" && n[2] > 0) ? n[2] : 0;
+                rawTy = (typeof n[3] === "string" ? n[3] : (typeof n[3] === "number" ? String(n[3]) : ""));
             } else if (typeof n.t === "number" && typeof n.d === "number") {
-                if (addNote(n.t, n.d, (typeof n.l === "number" ? n.l : 0),
-                    (typeof n.k === "string" ? n.k : (typeof n.type === "string" ? n.type : (typeof n.type === "number" ? String(n.type) : ""))),
-                    playerF(n.d))) got++;
+                rawT = n.t; rawD = n.d; rawL = (typeof n.l === "number" && n.l > 0) ? n.l : 0;
+                rawTy = (typeof n.k === "string" ? n.k : (typeof n.type === "string" ? n.type : (typeof n.type === "number" ? String(n.type) : (Array.isArray(n.p) && n.p.length ? (n.p[1] || n.p[0] || "") : ""))));
             } else if (typeof n.time === "number" && typeof n.data === "number") {
-                if (addNote(n.time, n.data, (typeof n.length === "number" ? n.length : 0),
-                    (typeof n.type === "string" ? n.type : (typeof n.type === "number" ? String(n.type) : "")),
-                    playerF(n.data))) got++;
+                rawT = n.time; rawD = n.data; rawL = (typeof n.length === "number" && n.length > 0) ? n.length : 0;
+                rawTy = (typeof n.type === "string" ? n.type : (typeof n.type === "number" ? String(n.type) : ""));
+            } else continue;
+            if (chart.indieEnc && rawD >= 0) {
+                var ic = indieNote(rawD, !!mh);
+                if (ic) { if (addNote(rawT, ic.lane, rawL, ic.type || rawTy, ic.mustPress, ic.danger, ic.lane)) got++; continue; }
             }
+            if (addNote(rawT, rawD, rawL, rawTy, playerF(rawD))) got++;
         }
         return got;
     }
@@ -392,7 +465,7 @@ function parseChart(obj, lvl) {
             var sec = arr[i];
             if (!sec || !sec.sectionNotes || !sec.sectionNotes.length) continue;
             var mh = !!sec.mustHitSection;
-            got += scanNotes(sec.sectionNotes, function (data) { return mh ? data < playerLim : data >= playerLim; });
+            got += scanNotes(sec.sectionNotes, function (data) { return mh ? data < playerLim : data >= playerLim; }, mh);
         }
         return got;
     }
@@ -404,22 +477,37 @@ function parseChart(obj, lvl) {
                 ? scanNotes(songObj.notes, function (d) { return d < playerLim; })
                 : scanSections(songObj.notes);
         } else {
-            var keys = Object.keys(songObj.notes);
-            for (var k = 0; k < keys.length; k++) {
-                var v = songObj.notes[keys[k]];
-                if (Array.isArray(v)) {
-                    var g1 = isFlatArr(v) ? scanNotes(v, function (d) { return d < playerLim; }) : scanSections(v);
-                    count += g1;
-                    if (g1 > 0) break;
-                } else if (v && Array.isArray(v.notes)) {
-                    var g2 = scanNotes(v.notes, function (d) { return d < playerLim; });
-                    count += g2;
-                    if (g2 > 0) break;
+            var maps = songObj.notes.h || songObj.notes.map || songObj.notes;
+            var isVslice = isVsliceChart(obj);
+            if (isVslice) {
+                var diffOrder = ["hard", "normal", "easy", "erect", "nightmare"];
+                var wantD = W.__fnfDiff || "";
+                if (wantD && maps[wantD] && Array.isArray(maps[wantD]) && maps[wantD].length) diffOrder = [wantD].concat(diffOrder.filter(function (d) { return d !== wantD; }));
+                var pickV = null, pickD = "";
+                for (var dv = 0; dv < diffOrder.length; dv++) { if (maps[diffOrder[dv]] && Array.isArray(maps[diffOrder[dv]]) && maps[diffOrder[dv]].length) { pickV = maps[diffOrder[dv]]; pickD = diffOrder[dv]; break; } }
+                if (!pickV) { var vks = Object.keys(maps || {}); for (var vk = 0; vk < vks.length; vk++) { if (Array.isArray(maps[vks[vk]]) && maps[vks[vk]].length) { pickV = maps[vks[vk]]; pickD = vks[vk]; break; } } }
+                if (pickV) { chart.diff = pickD; count += scanNotes(pickV, function (data) { return data < playerLim; }); }
+            } else {
+                var keys = Object.keys(maps || {});
+                for (var k = 0; k < keys.length; k++) {
+                    var v = maps[keys[k]];
+                    if (Array.isArray(v)) {
+                        var g1 = isFlatArr(v) ? scanNotes(v, function (d) { return d < playerLim; }) : scanSections(v);
+                        count += g1;
+                        if (g1 > 0) break;
+                    } else if (v && Array.isArray(v.notes)) {
+                        var g2 = scanNotes(v.notes, function (d) { return d < playerLim; });
+                        count += g2;
+                        if (g2 > 0) break;
+                    }
                 }
             }
         }
     }
-    if (songObj.sections) count += scanSections(songObj.sections);
+    if (isVsliceChart(obj) && songObj.scrollSpeed) {
+        try { chart.speed = (typeof songObj.scrollSpeed === "number" ? songObj.scrollSpeed : (songObj.scrollSpeed.hard || songObj.scrollSpeed.normal || songObj.scrollSpeed.easy || chart.speed || 1)); } catch (eSp) {}
+    }
+    if (!isVsliceChart(obj) && songObj.sections) count += scanSections(songObj.sections);
     if (Array.isArray(obj)) {
         count += isFlatArr(obj) ? scanNotes(obj, function (d) { return d < playerLim; }) : scanSections(obj);
     }
@@ -497,34 +585,102 @@ function installChartHooks() {
         if (typeof of === "function") {
             W.fetch = function (u) {
                 try { noteUrlSeen(typeof u === "string" ? u : (u && u.url)); } catch (e1) {}
-                return of.apply(this, arguments);
+                var url = (typeof u === "string" ? u : (u && u.url)) || "";
+                var p = of.apply(this, arguments);
+                try {
+                    if (/\.json($|\?|#)/i.test(String(url)) || /chart|song|data|songdata/i.test(String(url))) {
+                        p.then(function (res) {
+                            try {
+                                if (res && res.clone) {
+                                    res.clone().text().then(function (txt) {
+                                        try {
+                                            if (txt && (txt.charAt(0) === "{" || txt.charAt(0) === "[")) {
+                                                var j = JSON.parse(txt);
+                                                if (j && typeof j === "object") { noteJson(j); try { offerChart(j, levelNameOf(url)); } catch (e2) {} }
+                                            }
+                                        } catch (e3) {}
+                                    });
+                                }
+                            } catch (e4) {}
+                        });
+                    }
+                } catch (e5) {}
+                return p;
             };
         }
     } catch (e2) {}
     try {
         var oopen = XMLHttpRequest.prototype.open, osend = XMLHttpRequest.prototype.send;
         XMLHttpRequest.prototype.open = function (mth, u) { try { this.__fnfV1U = u; } catch (e1) {} return oopen.apply(this, arguments); };
-        XMLHttpRequest.prototype.send = function () { try { noteUrlSeen(this.__fnfV1U); } catch (e1) {} return osend.apply(this, arguments); };
+        XMLHttpRequest.prototype.send = function () {
+            var self = this;
+            try { noteUrlSeen(this.__fnfV1U); } catch (e1) {}
+            try {
+                var u = String(this.__fnfV1U || "");
+                if (/\.json($|\?|#)/i.test(u) || /chart|song|data|songdata/i.test(u)) {
+                    this.addEventListener("load", function () {
+                        try {
+                            if (self.readyState === 4) {
+                                var txt = self.responseText;
+                                if (txt && (txt.charAt(0) === "{" || txt.charAt(0) === "[")) {
+                                    var j = JSON.parse(txt);
+                                    if (j && typeof j === "object") { noteJson(j); try { offerChart(j, levelNameOf(u)); } catch (e2) {} }
+                                }
+                            }
+                        } catch (e3) {}
+                    });
+                }
+            } catch (e4) {}
+            return osend.apply(this, arguments);
+        };
     } catch (e2) {}
     try {
         var oj = JSON.parse;
         JSON.parse = function (txt) {
             var r = oj.apply(this, arguments);
             try {
-                if (!W.__fnfV1JsonLock) {
-                    W.__fnfV1JsonLock = 1;
-                    try {
-                        if (r && typeof r === "object" && shouldParse(r)) {
-                            var sg = r.song && typeof r.song === "object" ? r.song : r;
-                            if (typeof sg.song === "string" && sg.song) {
-                                W.__fnfV1EngChart = { name: normName(sg.song), obj: r, t: performance.now() };
-                            }
-                        }
-                    } finally { W.__fnfV1JsonLock = 0; }
+                if (r && typeof r === "object") {
+                    var looksChart = (r.song || r.notes || r.sections || r.version || r.bpm || r.speed || r.generatedBy || (r.notes && typeof r.notes === "object" && (r.notes.easy || r.notes.normal || r.notes.hard || r.notes.erect || r.notes.nightmare)));
+                    if (looksChart) {
+                        var rr = r;
+                        setTimeout(function () { try { noteJson(rr); } catch (e1) {} try { offerChart(rr); } catch (e2) {} }, 0);
+                    }
                 }
-            } catch (e1) {}
+            } catch (e3) {}
             return r;
         };
+    } catch (e2) {}
+}
+function songNameFromJson(j) {
+    try {
+        var sg = j && j.song && typeof j.song === "object" ? j.song : j;
+        var n = sg && sg.song;
+        if (typeof n === "string" && n) return n.toLowerCase().replace(/\s+/g, "-");
+        if (j && typeof j.songName === "string" && j.songName) return j.songName.toLowerCase().replace(/\s+/g, "-");
+    } catch (e1) {}
+    return "";
+}
+function noteJson(j) {
+    try {
+        if (!j || typeof j !== "object") return;
+        var now = performance.now();
+        if (isVsliceChart(j)) {
+            var nmv = (typeof j.songName === "string" && j.songName) ? normName(j.songName) : "";
+            var lvlv = nmv || songNameFromJson(j) || "chart";
+            var nmv2 = nmv || songNameFromJson(j);
+            if (nmv2) { W.__fnfV1EngChart = { name: lvlv, folder: nmv2, obj: j, t: now }; W.__fnfV1ChartCache = W.__fnfV1ChartCache || {}; W.__fnfV1ChartCache[lvlv] = j; if (nmv2) W.__fnfV1ChartCache[nmv2] = j; }
+            return;
+        }
+        var s = (j.song && typeof j.song === "object") ? j.song : null;
+        if (!s) return;
+        var notes = s.notes || s.noteData;
+        if (!notes) return;
+        var nm = (typeof s.song === "string" && s.song) ? s.song : "";
+        if (!nm) return;
+        var lvl = normName(nm);
+        try { if (songNameFromJson(j) === lvl) lvl = lvl; } catch (e1) {}
+        W.__fnfV1EngChart = { name: lvl, folder: normName(nm), obj: j, t: now };
+        W.__fnfV1ChartCache = W.__fnfV1ChartCache || {}; W.__fnfV1ChartCache[lvl] = j;
     } catch (e2) {}
 }
 function resourceUrls() {
@@ -538,10 +694,21 @@ function resourceUrls() {
 }
 function chartRank(u, folder) {
     var base = String(u || "").split("?")[0].split("/").pop().replace(/\.json$/i, "").toLowerCase();
+    var wantDiff = W.__fnfDiff || "";
+    var erectMode = (wantDiff === "erect" || wantDiff === "nightmare");
+    if (erectMode) {
+        if (/-erect$/.test(base) || /-nightmare$/.test(base)) return -1;
+        if (base === folder || base === folder + "-chart") return 6;
+    }
     if (base === folder) return 0;
+    if (base === folder + "-chart") return 0;
     if (base === folder + "-normal") return 1;
+    if (base === folder + "-chart-normal") return 1;
     if (base === folder + "-hard") return 2;
+    if (base === folder + "-chart-hard") return 2;
     if (base === folder + "-easy") return 3;
+    if (base === folder + "-chart-easy") return 3;
+    if (base.indexOf(folder + "-chart") === 0) return 4;
     if (base.indexOf(folder + "-") === 0) return 4;
     return 9;
 }
@@ -549,13 +716,33 @@ function findChartUrls(folder) {
     var f = normName(folder), out = [], res = resourceUrls(), prefix = "";
     for (var i = 0; i < res.length; i++) {
         var u = res[i];
-        if (!/\.json($|\?)/i.test(u) || !/\/assets\/data\//i.test(u)) continue;
+        if (!/\.json($|\?)/i.test(u)) continue;
+        if (!/\/assets\/data\//i.test(u) && !/\/data\//i.test(u)) continue;
         var m = String(u).match(/^(.*\/assets\/data\/)/i);
         if (m && !prefix) prefix = m[1];
+        if (!m) { var m2 = String(u).match(/^(.*\/data\/)/i); if (m2 && !prefix) prefix = m2[1]; }
         if (chartSongOf(u) === f && out.indexOf(u) < 0) out.push(u);
     }
     if (!prefix) prefix = "./assets/data/";
-    var extra = [prefix + f + "/" + f + ".json", prefix + f + "/" + f + "-hard.json", prefix + f + "/" + f + "-easy.json"];
+    var extra = [
+        prefix + "songs/" + f + "/" + f + "-chart.json",
+        prefix + "songs/" + f + "/" + f + "-chart-erect.json",
+        prefix + "songs/" + f + "/" + f + "-chart-nightmare.json",
+        prefix + "songs/" + f + "/" + f + "-erect.json",
+        prefix + "songs/" + f + "/" + f + "-metadata.json",
+        prefix + "songs/" + f + "/" + f + "-chart-hard.json",
+        prefix + "songs/" + f + "/" + f + "-chart-easy.json",
+        prefix + f + "/" + f + ".json",
+        prefix + f + "/" + f + "-hard.json",
+        prefix + f + "/" + f + "-easy.json",
+        prefix + f + "/" + f + "-normal.json",
+        prefix + "songData/" + f + "/" + f + ".json",
+        prefix + "songData/" + f + "/" + f + "-oldchart.json",
+        prefix + "songData/" + f + "/" + f + "-chart.json",
+        prefix + "songData/" + f + "/" + f + "-hard.json",
+        prefix + "songData/" + f + "/" + f + "-easy.json",
+        prefix + "songData/" + f + "/" + f + "-normal.json"
+    ];
     for (var k = 0; k < extra.length; k++) if (out.indexOf(extra[k]) < 0) out.push(extra[k]);
     out.sort(function (a, b) { return chartRank(a, f) - chartRank(b, f); });
     return out;
@@ -648,12 +835,59 @@ function loadPoison() {
         var o = JSON.parse(s);
         (o.p || []).forEach(function (k) { poison[k] = true; });
         suspect = (o.s || []).filter(function (x) { return x && typeof x.t === "number"; });
-        (o.lt || []).forEach(function (k) { deadlyTypes[k] = true; });
+        var lt = o.lt || {};
+        if (Array.isArray(lt)) { lt.forEach(function (k) { deadlyTypes[k] = true; }); }
+        else { for (var kl in lt) { if (lt[kl]) deadlyTypes[kl] = true; } }
         (o.o || []).forEach(function (k) { pressOk[k] = true; });
     } catch (e1) {}
 }
 loadPoison();
 function pk(ty, di) { return (ty || "") + "#" + di; }
+function indieEnc() {
+    try { return /indie\.js|\/24879\//i.test(location.href + " " + Array.from(document.scripts || []).map(function (s) { return s.src || ""; }).join(",")); }
+    catch (e1) { return false; }
+}
+function indieNote(dir, mustHit) {
+    if (dir < 0) return null;
+    var lane = dir % 4;
+    if (dir <= 7) return { lane: lane, mustPress: mustHit ? dir < 4 : dir >= 4, type: "", danger: false, isIndie: true };
+    var g = Math.floor(dir / 4), m = !mustHit, type = "", danger = false;
+    switch (g) {
+        case 2: type = "BlueNote"; m = mustHit; danger = true; break;
+        case 3: type = "BlueNote"; m = !mustHit; danger = true; break;
+        case 4: type = "OrangeNote"; m = mustHit; danger = false; break;
+        case 5: type = "OrangeNote"; m = !mustHit; danger = false; break;
+        case 6: type = "Ink Note"; m = mustHit; danger = true; break;
+        case 7: type = "Ink Note"; m = !mustHit; danger = true; break;
+        case 8: type = "Sin Note"; m = mustHit; danger = true; break;
+        case 9: type = "Sin Note"; m = !mustHit; danger = true; break;
+        case 10: type = "ParryNote"; m = mustHit; danger = false; break;
+        case 11: type = "ParryNote"; m = !mustHit; danger = false; break;
+        case 16: type = ""; m = mustHit; danger = false; break;
+        case 17: type = ""; m = !mustHit; danger = false; break;
+        case 18: type = "Sin Note"; m = mustHit; danger = true; break;
+        case 19: type = "Sin Note"; m = !mustHit; danger = true; break;
+        case 20: type = "Ink Note"; m = mustHit; danger = true; break;
+        case 21: type = "Ink Note"; m = !mustHit; danger = true; break;
+        case 26: type = "Hurt Note"; m = mustHit; danger = true; break;
+        case 27: type = "Hurt Note"; m = !mustHit; danger = true; break;
+        default: type = ""; danger = false; break;
+    }
+    return { lane: lane, mustPress: m, type: type, danger: danger, isIndie: true };
+}
+function isVsliceChart(o) {
+    try {
+        if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+        if (!o.notes || Array.isArray(o.notes) || typeof o.notes !== "object") return false;
+        if (o.song && typeof o.song === "object" && !o.version) return false;
+        var ks = Object.keys(o.notes);
+        for (var i = 0; i < ks.length; i++) {
+            var a = o.notes[ks[i]];
+            if (Array.isArray(a) && a.length) { var n = a[0]; if (n && typeof n === "object" && typeof n.t === "number" && typeof n.d === "number") return true; }
+        }
+    } catch (e1) {}
+    return false;
+}
 function isDangerType(t) {
     if (!t) return false;
     if (ALLOW_TYPES[String(t).toLowerCase()]) return false;
@@ -860,7 +1094,7 @@ function engineScan() {
     return false;
 }
 function laneOf(n) {
-    try { return Math.abs(n.noteData | 0) % (chart.ring ? 5 : 4); } catch (e1) { return 0; }
+    try { return Math.abs(n.noteData | 0) % (keyCount || 4); } catch (e1) { return 0; }
 }
 function directDanger(n) {
     try {
@@ -937,7 +1171,7 @@ function pressNote(dir, atMs, len, tNext, g) {
         var capK = (tNext != null) ? Math.max(0, tNext - atMs - cfg.gapMs) : cfg.keyHoldMs;
         keep = (capK < 8) ? Math.max(0, capK) : Math.min(cfg.keyHoldMs, capK);
     }
-    var pressed = false, token = 0, keepUntil = atMs + keep;
+    var pressed = false, token = 0, keepUntil = atMs + keep, nullSince = null;
     if (tNext != null) {
         var capRel = tNext - 34;
         if (capRel < atMs + 6) capRel = atMs + 6;
@@ -951,7 +1185,16 @@ function pressNote(dir, atMs, len, tNext, g) {
         if (!cfg.on || g !== gen) return;
         if (pressed && token !== keyToken[dir]) return;
         var t = nowMs();
-        if (t == null) { schedule(8); return; }
+        if (t == null) {
+            var _nw = performance.now();
+            if (nullSince == null) nullSince = _nw;
+            else if (_nw - nullSince > 500) {
+                if (pressed && token === keyToken[dir]) { keyActive[dir] = 0; fireKey(dir, false); keyToken[dir]++; }
+                return;
+            }
+            schedule(8); return;
+        }
+        nullSince = null;
         if (!pressed) {
             var th = atMs + cfg.calibMs;
             if (t >= th) {
@@ -993,6 +1236,16 @@ function synthStep() {
         }
     }
     if (t == null) return;
+    try {
+        if (chart.notes.length > 0) {
+            var lastNoteTime = chart.notes[chart.notes.length - 1].time;
+            if (t > lastNoteTime + 1500) {
+                chart.notes = []; chart.done = false; releaseAllKeys(); ringReset();
+                console.log("[FNF_Bot_V1] song over, reset");
+                return;
+            }
+        }
+    } catch (eO) {}
     for (var i = 0; i < chart.notes.length; i++) {
         var n = chart.notes[i];
         if (n.done) continue;
